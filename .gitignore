@@ -9,7 +9,7 @@ __pycache__/
 .venv/
 *.egg-info/
 
-# Respaldos generados por bd/respaldo/respaldar.ps1
+# Respaldos generados por bd/respaldo/respaldar.py (contienen datos reales)
 respaldos/
 
 # Django
