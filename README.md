@@ -1,40 +1,53 @@
 # DogTrips · Backend y bases de datos
 
-API REST que consume la app móvil [`dogtrips_mobile`](https://github.com/tomas-altamiranot/dogtrips_mobile)
-y entregable del proyecto final de **Bases de Datos Avanzadas**.
+Backend de **DogTrips** (plataforma de paseo de perros en Mérida) y entregable del proyecto
+final de **Bases de Datos Avanzadas**. Usa dos bases que comparten las mismas entidades:
 
 ```
-App Flutter (emulador)  ──HTTP/JSON──▶  Django + DRF (laptop :8000)  ──TLS──▶  PostgreSQL 18 · Neon
-                                                       │
-                                                       └──────────TLS──▶  MongoDB 8 · Atlas
+App Flutter ──HTTP/JSON──▶ API Django + DRF ──TLS──▶ PostgreSQL 18 · Neon     (fuente de verdad)
+                                   │                        │
+Streamlit (admin) ─────────────────┤                        │ mismos ids: own-5, dog-7, wlk-1, res-12
+                                   └──── después del commit ─▶ Neo4j 5 · AuraDB  (relaciones)
 ```
+
+| Base | Qué guarda | Por qué ahí |
+|---|---|---|
+| **PostgreSQL** (Neon) | dueños, perros, paseadores, reservas, costos, tokens, usuarios y roles | Transacciones, restricciones y la garantía de que no haya dos reservas encimadas |
+| **Neo4j** (AuraDB) | las **mismas** entidades + rasgos, habilidades, colonias, referidos, calificaciones e incidentes | Recomendar paseador por la red de vecinos, armar grupos compatibles (cliques), explicar con caminos |
+
+Cada cambio que se confirma en Postgres se copia al grafo **después del commit**
+(`transaction.on_commit`). Si Neo4j no responde, la reserva no se pierde: **Reconciliar**
+vuelve a copiar todo con `MERGE`, sin duplicar.
 
 ## Estructura
 
-| Carpeta | Qué contiene |
+| Ruta | Qué contiene |
 |---|---|
-| `api/` | Proyecto Django. Toda la lógica está en `api/dogtrips/services.py` |
-| `bd/postgres/` | `01_esquema.sql`, `02_roles_privilegios.sql`, `03_semilla.sql` y `aplicar.py`, que los ejecuta |
-| `bd/pruebas/` | `doble_reserva.py`: prueba de concurrencia (debe dar un 201 y un 409) |
+| `api/` | Proyecto Django. Lógica y transacciones en `api/dogtrips/services.py` |
+| `api/dogtrips/al_grafo.py` | Programa la copia al grafo después de cada commit |
+| `api/grafo/` | Capa de Neo4j: conexión, las 5 consultas, sincronización, concurrencia y respaldo |
+| `admin_ui/app.py` | Interfaz de administración (Streamlit) para las dos bases |
+| `bd/postgres/` | `01_esquema.sql`, `02_roles_privilegios.sql`, `03_semilla.sql`, `04_consultas.sql`, `aplicar.py` |
+| `bd/neo4j/` | `01_esquema.cypher` (restricciones e índices), `02_consultas.cypher` (PROFILE), `aplicar.py` |
+| `bd/semilla_compartida.py` | Llena las dos bases con los mismos datos |
+| `bd/respaldo/` | `respaldar.py` y `restaurar.py` (las dos bases a la vez) |
+| `bd/pruebas/doble_reserva.py` | Prueba de concurrencia por el API (un 201 y un 409) |
 
 ## Puesta en marcha
 
-Requisitos: Python 3.13 con [uv](https://docs.astral.sh/uv/) y el cliente de PostgreSQL 18 (`psql`, `pg_dump`).
+Requisitos: Python 3.13 con [uv](https://docs.astral.sh/uv/) y el cliente de PostgreSQL 18.
 
 ```powershell
-uv sync                                    # instala dependencias
-copy .env.example .env                     # y llena tus URIs (nunca se sube a Git)
-uv run python bd/postgres/aplicar.py       # crea tablas, roles y datos en Neon
+uv sync
+copy .env.example .env                      # llena Neon y AuraDB (nunca se sube a Git)
+uv run python bd/postgres/aplicar.py        # tablas, roles y paseadores en Neon
+uv run python bd/neo4j/aplicar.py           # restricciones e índices en AuraDB
+uv run python bd/semilla_compartida.py      # mismos datos en las dos bases
 uv run python api/manage.py runserver 0.0.0.0:8000
+uv run streamlit run admin_ui/app.py        # administración (entra con dogtrips_admin o dogtrips_lector)
 ```
 
-`aplicar.py` genera contraseñas al azar para `dogtrips_api`, `dogtrips_admin` y `dogtrips_lector` y las
-agrega al final del `.env` como `DATABASE_URL_API`, `DATABASE_URL_ADMINUI` y `DATABASE_URL_LECTOR`.
-Para que el API corra con el usuario restringido, copia el valor de `DATABASE_URL_API` en `DATABASE_URL`.
-
-Desde el emulador de Android el API está en `http://10.0.2.2:8000/api/`.
-
-## Endpoints
+## Endpoints del API
 
 | Método | Ruta | Auth | Qué hace |
 |---|---|---|---|
@@ -48,15 +61,20 @@ Desde el emulador de Android el API está en `http://10.0.2.2:8000/api/`.
 | GET | `/api/reservas/<id>/` | Token | Detalle |
 | POST | `/api/reservas/<id>/cancelar/` | Token | Cancelar (libera el horario) |
 
-Autenticación: encabezado `Authorization: Token <token>`. En la base solo se guarda el SHA-256 del token.
+## Concurrencia
 
-## Concurrencia: cómo se evita la doble reserva
+- **PostgreSQL:** `SELECT … FOR UPDATE` sobre el paseador al reservar, y la restricción
+  `reserva_sin_traslape` (`EXCLUDE USING gist`) que rechaza horarios encimados aunque se
+  escriban fuera del API. Prueba: `uv run python bd/pruebas/doble_reserva.py` → 201 y 409.
+- **Neo4j:** restricciones de unicidad (dos `MERGE` simultáneos no duplican) y escrituras que
+  leen y actualizan en la misma transacción. Demostración en Streamlit (Concurrencia): 20
+  calificaciones simultáneas; leer y escribir en transacciones separadas pierde 19, en una sola
+  no pierde ninguna.
 
-1. **En la aplicación:** `services.crear_reserva` abre una transacción y bloquea la fila del paseador con
-   `SELECT … FOR UPDATE`. Dos reservas para el mismo paseador se forman en fila.
-2. **En la base:** la restricción `reserva_sin_traslape` (`EXCLUDE USING gist`) rechaza dos reservas
-   activas del mismo paseador con horarios traslapados, aunque se escriban fuera del API.
+## Respaldo
 
 ```powershell
-uv run python bd/pruebas/doble_reserva.py   # → un HTTP 201 y un HTTP 409
+uv run python bd/respaldo/respaldar.py            # respaldos/<fecha>/postgres.dump + grafo.json
+uv run python bd/respaldo/restaurar.py            # restaura Postgres en una base aparte y compara
+uv run python bd/respaldo/restaurar.py --grafo    # además reemplaza el grafo por el del respaldo
 ```
