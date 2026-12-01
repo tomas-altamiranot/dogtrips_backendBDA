@@ -1,0 +1,564 @@
+% =====================================================================
+%  Proyecto final — Bases de Datos Avanzadas
+%  DogTrips: PostgreSQL (Neon) + Neo4j (AuraDB)
+%  Plantilla de las actividades de Tomás (Actividad 1).
+%  COMPILAR:  pdflatex reporte.tex  (dos veces, por el índice)
+% =====================================================================
+\documentclass[11pt,letterpaper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[spanish,es-noquoting,es-nolists,es-tabla]{babel}
+\usepackage[scaled=0.94]{helvet}
+\renewcommand{\familydefault}{\sfdefault}
+\usepackage{microtype}
+\usepackage{amsmath}
+\usepackage[left=2.2cm,right=2.2cm,top=2cm,bottom=2cm]{geometry}
+\usepackage{graphicx}
+\usepackage{eso-pic}
+\usepackage{xcolor}
+\usepackage{enumitem}
+\usepackage{tabularx}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{titlesec}
+\usepackage{setspace}
+\usepackage{listings}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,shapes.geometric,fit,backgrounds}
+\usepackage[hidelinks]{hyperref}
+
+\setstretch{1.08}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{5pt plus 1pt}
+\titleformat{\section}{\normalfont\bfseries\Large}{\thesection.}{0.5em}{}
+\titleformat{\subsection}{\normalfont\bfseries\large}{\thesubsection}{0.5em}{}
+\setlist[itemize]{leftmargin=1.2em, itemsep=1pt, topsep=2pt}
+\setlist[enumerate]{leftmargin=1.5em, itemsep=1pt, topsep=2pt}
+\renewcommand{\arraystretch}{1.2}
+
+\definecolor{codigo}{HTML}{F4F5F7}
+\lstset{basicstyle=\ttfamily\footnotesize,breaklines=true,frame=single,
+  rulecolor=\color{black!20},backgroundcolor=\color{codigo},columns=fullflexible,
+  keywordstyle=\bfseries,showstringspaces=false}
+
+\newcommand{\campo}[2]{\textbf{#1:} #2\par}
+\newcommand{\rid}[1]{\texttt{#1}}
+\newcommand{\cod}[1]{\texttt{\detokenize{#1}}}
+
+\begin{document}
+
+% =====================================================================
+%  PORTADA
+% =====================================================================
+\begin{titlepage}
+\AddToShipoutPictureBG*{%
+  \AtPageCenter{\makebox(0,0){\includegraphics[width=13cm]{logo-portada.png}}}%
+}
+\centering
+\vspace*{3.5cm}
+
+{\fontsize{12}{14}\selectfont Diciembre 2026\par}
+\vspace{0.6cm}
+{\fontsize{30}{34}\selectfont\color[HTML]{202122} Proyecto final\par}
+\vspace{0.3cm}
+{\fontsize{15}{18}\selectfont DogTrips: un sistema con PostgreSQL y Neo4j\par}
+\vspace{0.4cm}
+{\fontsize{12}{14}\selectfont Bases de datos avanzadas\par}
+{\fontsize{11}{13}\selectfont Profesor: Fernando de Jesús Martínez Chacón\par}
+
+\vspace{3.8cm}
+{\fontsize{12}{14}\selectfont Nombre:\par}
+{\fontsize{12}{14}\selectfont Tomás Altamirano (00494957)\par}
+\vspace{0.3cm}
+{\fontsize{10}{12}\selectfont Roles: experto en base de datos relacional, en base de datos no relacional y en el lenguaje de programación (proyecto individual)\par}
+\vspace{0.5cm}
+{\fontsize{10}{12}\selectfont Código: \href{https://github.com/tomas-altamiranot/dogtrips_backendBDA}{\texttt{github.com/tomas-altamiranot/dogtrips\_backendBDA}}\par}
+
+\vfill
+\end{titlepage}
+
+\tableofcontents
+\newpage
+
+% =====================================================================
+\section{Contexto, reglas de negocio y necesidades de información}
+% =====================================================================
+
+\subsection{Contexto}
+\textbf{DogTrips} es una plataforma de paseo de perros en Mérida, Yucatán. El dueño registra
+a sus perros desde una app móvil, ve en un mapa a los paseadores cercanos y reserva un paseo;
+DogTrips administra a los paseadores, sus tarifas y el historial de paseos.
+
+El sistema necesita dos cosas muy distintas de sus datos:
+\begin{enumerate}
+  \item \textbf{Exactitud transaccional.} Una reserva cobra dinero y aparta el horario de una
+        persona. Dos dueños no pueden quedarse con el mismo paseador a la misma hora, y una
+        reserva no puede quedar a medias (sin perros o sin costo).
+  \item \textbf{Relaciones.} Para recomendar un paseador o armar un paseo grupal importa
+        \emph{quién se relaciona con quién}: qué paseadores atendieron bien a perros de los
+        vecinos, qué perros ya salieron juntos sin problemas, qué combinaciones de carácter
+        terminan mal.
+\end{enumerate}
+
+Por eso el sistema usa \textbf{dos bases que comparten las mismas entidades}:
+\textbf{PostgreSQL} (en Neon) es la fuente de verdad de dueños, perros, paseadores y reservas;
+\textbf{Neo4j} (en AuraDB) guarda esas mismas entidades, con el mismo identificador, más la
+red de relaciones que solo un grafo resuelve bien. Cada cambio confirmado en PostgreSQL se
+copia al grafo justo después del \emph{commit} (sección~\ref{sec:sinc}).
+
+\begin{center}
+\begin{tikzpicture}[
+  caja/.style={draw, rounded corners=3pt, minimum height=1.05cm, minimum width=3.1cm, align=center, font=\small},
+  flecha/.style={-{Stealth[length=2.2mm]}, thick},
+  et/.style={font=\scriptsize, fill=white, inner sep=1.5pt}]
+  \node[caja, fill=orange!12] (app) at (0,0) {App Flutter\\\scriptsize (dueño)};
+  \node[caja, fill=blue!8]    (api) at (5,0) {API Django + DRF\\\scriptsize services.py};
+  \node[caja, fill=green!10]  (pg)  at (10,0) {PostgreSQL 18\\\scriptsize Neon (AWS)};
+  \node[caja, fill=orange!12] (adm) at (5,-2.6) {Streamlit\\\scriptsize (administración)};
+  \node[caja, fill=violet!10] (neo) at (10,-2.6) {Neo4j 5\\\scriptsize AuraDB (GCP)};
+  \draw[flecha] (app) -- node[et, above=1pt] {HTTP/JSON} (api);
+  \draw[flecha] (api) -- node[et, above=1pt] {TLS} (pg);
+  \draw[flecha] (adm) -- node[et, sloped, above=1pt] {TLS (usuario de la base)} (pg);
+  \draw[flecha] (adm) -- node[et, below=2pt] {TLS (neo4j+s)} (neo);
+  \draw[flecha, dashed] (pg) -- node[et, right=2pt, align=left] {copia después\\del commit} (neo);
+\end{tikzpicture}
+\end{center}
+
+\subsection{Reglas de negocio}
+\begin{itemize}
+  \item \rid{RN-1} Un paseador no puede tener dos paseos activos (pendiente o confirmado) cuyos
+        horarios se encimen. Un paseo de 10:00 a 11:00 y otro de 11:00 a 12:00 no chocan.
+  \item \rid{RN-2} Un perro tampoco puede estar en dos paseos activos a la misma hora.
+  \item \rid{RN-3} Un paseo dura 30, 60 o 90 minutos y no puede reservarse en el pasado.
+  \item \rid{RN-4} Tarifa: \(\text{tarifa\_hora} \times \frac{\text{minutos}}{60} \times
+        \text{factor de tamaño} \times 0.9^{i}\), con factores 1.00 (pequeño), 1.15 (mediano) y
+        1.30 (grande). El perro más grande paga completo y cada perro adicional tiene 10~\% de
+        descuento compuesto. El servidor recalcula el precio: no confía en el del teléfono.
+  \item \rid{RN-5} Una reserva cancelada libera el horario; ya no cuenta para \rid{RN-1}.
+  \item \rid{RN-6} Las reservas nunca se borran: quedan como historial. Una mascota con paseos
+        no se puede borrar.
+  \item \rid{RN-7} Dos perros son compatibles para un paseo grupal si ya coincidieron en un
+        paseo calificado con 4 estrellas o más y no tienen un incidente registrado entre ellos.
+        Un grupo es válido solo si \emph{todos} sus pares son compatibles.
+  \item \rid{RN-8} Cada usuario de la base solo puede hacer lo que su rol permite (mínimo
+        privilegio). El API no puede borrar reservas; el lector no puede modificar nada.
+\end{itemize}
+
+\subsection{Necesidades de información}
+\begin{tabularx}{\linewidth}{>{\raggedright}p{5.2cm}X}
+\toprule
+\textbf{Pregunta} & \textbf{Dónde se responde} \\
+\midrule
+¿Qué paseadores hay cerca y cuánto cobran? & PostgreSQL (\cod{paseador}) \\
+¿Está libre este paseador a esta hora? & PostgreSQL (restricción \cod{reserva_sin_traslape}) \\
+Mis reservas, su estado y su costo & PostgreSQL (\cod{reserva}, \cod{reserva_mascota}) \\
+¿Qué paseador le conviene a mi perro, según mis vecinos? & Neo4j, consulta 1 \\
+¿Qué perros pueden salir juntos? & Neo4j, consulta 2 (clique) \\
+¿Por qué debería confiar en este paseador? & Neo4j, consulta 3 (camino más corto) \\
+¿Quién está capacitado para el carácter de mi perro? & Neo4j, consulta 4 \\
+¿Qué combinaciones de carácter terminan mal? & Neo4j, consulta 5 \\
+Ingresos y paseos por paseador & PostgreSQL (reporte en Streamlit) \\
+\bottomrule
+\end{tabularx}
+
+% =====================================================================
+\section{Tecnología utilizada}
+% =====================================================================
+\begin{tabularx}{\linewidth}{>{\raggedright}p{3.3cm}>{\raggedright}p{4.2cm}X}
+\toprule
+\textbf{Tecnología} & \textbf{Uso} & \textbf{Descarga y manual} \\
+\midrule
+PostgreSQL 18 & Base relacional & \href{https://www.postgresql.org/download/}{postgresql.org/download} · \href{https://www.postgresql.org/docs/18/}{manual 18} \\
+Neon & Hospedaje de PostgreSQL en la nube (AWS us-east-1) & \href{https://neon.com/docs}{neon.com/docs} \\
+Neo4j 5 / Cypher & Base no relacional (grafo) & \href{https://neo4j.com/docs/cypher-manual/current/}{Cypher manual} \\
+Neo4j AuraDB Free & Hospedaje de Neo4j en la nube & \href{https://neo4j.com/docs/aura/}{neo4j.com/docs/aura} \\
+Python 3.13 & Lenguaje de programación & \href{https://www.python.org/downloads/}{python.org/downloads} · \href{https://docs.python.org/3.13/}{documentación} \\
+uv & Entornos y dependencias de Python & \href{https://docs.astral.sh/uv/}{docs.astral.sh/uv} \\
+Django 6 + DRF & API REST que usa la app & \href{https://docs.djangoproject.com/}{docs.djangoproject.com} · \href{https://www.django-rest-framework.org/}{django-rest-framework.org} \\
+psycopg 3 & Conexión de Python a PostgreSQL & \href{https://www.psycopg.org/psycopg3/docs/}{psycopg.org/psycopg3/docs} \\
+neo4j (driver Python) & Conexión de Python a Neo4j & \href{https://neo4j.com/docs/python-manual/current/}{Python driver manual} \\
+Streamlit & Interfaz web de administración & \href{https://docs.streamlit.io/}{docs.streamlit.io} \\
+pg\_dump / pg\_restore 18 & Respaldo de PostgreSQL & \href{https://www.postgresql.org/docs/18/app-pgdump.html}{manual de pg\_dump} \\
+Flutter & App móvil que consume el API & \href{https://docs.flutter.dev/}{docs.flutter.dev} \\
+\bottomrule
+\end{tabularx}
+
+\textbf{Por qué estas dos bases.} PostgreSQL garantiza reglas que cruzan filas (\rid{RN-1}) con
+restricciones declarativas y transacciones ACID. Un grafo responde preguntas de profundidad
+variable sin escribir un JOIN por salto: \cod{(yo)-[:LIVES_IN|REFERRED*1..3]-(vecino)} recorre
+de 1 a 3 saltos con una sola línea, y un camino (\cod{shortestPath}) es en sí mismo la
+explicación de una recomendación.
+
+% =====================================================================
+\section{Diseño de las bases de datos}
+% =====================================================================
+
+\subsection{Modelo relacional (PostgreSQL)}
+Cinco tablas. \cod{reserva_mascota} resuelve la relación de muchos a muchos entre reservas y
+perros (una reserva puede llevar varios perros) y guarda lo que pagó cada uno.
+
+\begin{center}
+\begin{tikzpicture}[
+  tabla/.style={draw, rounded corners=2pt, align=left, font=\scriptsize, fill=green!6, inner sep=4pt, anchor=north},
+  rel/.style={thick}, et/.style={font=\tiny, fill=white, inner sep=1pt}]
+  \node[tabla] (paseador) at (0,0) {\textbf{paseador}\\id PK\\nombre, zona\\latitud, longitud\\tarifa\_hora, calificacion\\habilidades (jsonb), activo};
+  \node[tabla] (dueno) at (5,0) {\textbf{dueno}\\id PK\\nombre\\token\_hash (único)\\creado\_en};
+  \node[tabla] (mascota) at (10,0) {\textbf{mascota}\\id PK\\dueno\_id FK\\nombre, raza\\tamano, edad\_meses\\notas};
+  \node[tabla] (reserva) at (5,-3.3) {\textbf{reserva}\\id PK\\dueno\_id FK, paseador\_id FK\\inicio, fin, duracion\_min\\estado, costo, version};
+  \node[tabla] (rm) at (10,-3.3) {\textbf{reserva\_mascota}\\(reserva\_id, mascota\_id) PK\\costo\_perro};
+  \draw[rel] (dueno) -- node[et] {1 : N} (mascota);
+  \draw[rel] (dueno) -- node[et] {1 : N} (reserva);
+  \draw[rel] (paseador) -- node[et] {1 : N} (reserva);
+  \draw[rel] (reserva) -- node[et] {1 : N} (rm);
+  \draw[rel] (mascota) -- node[et] {1 : N} (rm);
+\end{tikzpicture}
+\end{center}
+
+\subsection{Modelo no relacional (Neo4j)}
+Siete etiquetas y doce tipos de relación. \textbf{Owner}, \textbf{Dog}, \textbf{Walker} y
+\textbf{Walk} son las mismas entidades que en PostgreSQL (dueño, mascota, paseador y
+reserva) con el mismo id: \cod{own-5}, \cod{dog-7}, \cod{wlk-1}, \cod{res-12}. \textbf{Zone},
+\textbf{Trait} y \textbf{Skill} solo existen en el grafo.
+
+\begin{center}
+\begin{tikzpicture}[
+  nodo/.style={circle, draw, minimum size=1.25cm, font=\scriptsize\bfseries, align=center},
+  r/.style={-{Stealth[length=1.8mm]}, font=\tiny}, node distance=1.2cm and 2.1cm]
+  \node[nodo, fill=blue!15] (o) {Owner};
+  \node[nodo, fill=orange!20, right=of o] (d) {Dog};
+  \node[nodo, fill=gray!20, right=of d] (k) {Walk};
+  \node[nodo, fill=green!18, right=of k] (w) {Walker};
+  \node[nodo, fill=yellow!25, below=of o] (z) {Zone};
+  \node[nodo, fill=violet!15, below=of d] (t) {Trait};
+  \node[nodo, fill=teal!15, below=of w] (s) {Skill};
+  \draw[r] (o) -- node[above] {OWNS} (d);
+  \draw[r] (d) -- node[above] {JOINED} (k);
+  \draw[r] (w) -- node[above] {PERFORMED} (k);
+  \draw[r] (o) -- node[left] {LIVES\_IN} (z);
+  \draw[r] (d) -- node[right] {HAS\_TRAIT} (t);
+  \draw[r] (w) -- node[right] {HAS\_SKILL} (s);
+  \draw[r] (s) -- node[below] {QUALIFIES\_FOR} (t);
+  \draw[r] (w.south west) to[bend left=12] node[below, pos=0.3] {SERVES} (z.east);
+  \draw[r] (o) to[out=120, in=60, looseness=6] node[above] {REFERRED} (o);
+  \draw[r] (d) to[out=120, in=60, looseness=6] node[above] {CONFLICTED\_WITH} (d);
+  \draw[r] (w) to[out=120, in=60, looseness=6] node[above] {MENTORED\_BY} (w);
+  \draw[r] (o.north east) to[bend left=28] node[above, pos=0.5] {RATED \{score\}} (w.north west);
+\end{tikzpicture}
+\end{center}
+
+\subsection{Cómo comparten la información}\label{sec:sinc}
+\begin{itemize}
+  \item \textbf{PostgreSQL es la fuente de verdad.} El grafo es una proyección: si se perdiera,
+        se puede volver a construir desde PostgreSQL. Al revés no.
+  \item \textbf{Mismo id en las dos bases.} \cod{api/grafo/sincronizar.py} arma los ids igual
+        en todos lados, así que el dueño 5 de PostgreSQL es \cod{own-5} en el grafo.
+  \item \textbf{Copia después del commit.} El API usa \cod{transaction.on_commit}: la copia
+        al grafo se programa para \emph{después} de que PostgreSQL confirma. Si la transacción
+        se deshace (por ejemplo, la reserva chocó y respondió 409), la copia nunca ocurre. Así el
+        grafo nunca tiene algo que PostgreSQL no tenga.
+  \item \textbf{Si Neo4j no responde}, la reserva no se pierde: queda en PostgreSQL y la
+        \emph{reconciliación} la copia después. Todo se escribe con \cod{MERGE}, que crea solo
+        lo que falta, por lo que reconciliar se puede repetir sin duplicar.
+  \item \textbf{Calificar un paseo toca las dos bases}: en PostgreSQL la reserva pasa a
+        \emph{completada}; en el grafo se guarda la calificación, el incidente si lo hubo y el
+        nuevo promedio del paseador, que también se refleja en la calificación de PostgreSQL.
+\end{itemize}
+
+\subsection{Cómo el diseño resuelve los errores de concurrencia}
+
+\textbf{Doble reserva (PostgreSQL).} Es el error más caro del negocio: dos dueños reservan al
+mismo paseador a la misma hora en el mismo instante. Se evita en dos capas:
+\begin{enumerate}
+  \item \textbf{En la aplicación:} \cod{services.crear_reserva} abre una transacción y bloquea
+        la fila del paseador con \cod{SELECT ... FOR UPDATE}. La segunda petición espera a que la
+        primera termine; cuando revisa la agenda, ya ve la reserva nueva y responde 409.
+  \item \textbf{En la base:} aunque alguien escribiera directo en la base, la restricción
+        \cod{reserva_sin_traslape} rechaza el traslape con el error \cod{23P01}:
+\end{enumerate}
+\begin{lstlisting}[language=SQL]
+CONSTRAINT reserva_sin_traslape EXCLUDE USING gist (
+    paseador_id                  WITH =,
+    tstzrange(inicio, fin, '[)') WITH &&
+) WHERE (estado IN ('pendiente', 'confirmada'))
+\end{lstlisting}
+Se lee: \emph{no pueden existir dos filas con el mismo paseador cuyos rangos de horario se
+encimen}, contando solo las activas. Necesita la extensión \cod{btree_gist}. El índice que
+crea la restricción también acelera la revisión de choques.
+
+\textbf{Cancelar dos veces.} La cancelación también usa \cod{FOR UPDATE} y la columna
+\cod{version} se incrementa en cada cambio: si el dueño cancela desde la app al mismo tiempo que
+el administrador desde Streamlit, la segunda operación espera y ve el estado nuevo.
+
+\textbf{Reserva a medias.} La reserva y sus perros se insertan en la misma transacción
+(\cod{transaction.atomic}). Si falla cualquier paso, no queda nada.
+
+\textbf{Actualización perdida (Neo4j).} Cuando veinte dueños califican al mismo paseador al
+mismo tiempo, leer el contador en una transacción y escribirlo en otra pierde calificaciones:
+dos hilos leen 7 y los dos escriben 8. En Neo4j, \cod{SET w.x = w.x + 1} en una sola transacción
+toma un candado de escritura sobre el nodo y el segundo hilo espera. La demostración en
+Streamlit lo muestra: con 20 calificaciones simultáneas, la forma ingenua guarda 1 y la forma
+con transacción guarda 20.
+
+\textbf{Duplicados (Neo4j).} Las restricciones de unicidad (\cod{owner_id}, \cod{dog_id},
+\cod{walker_id}, \cod{walk_id}) hacen que dos sincronizaciones simultáneas del mismo dueño no
+creen dos nodos: la base rechaza el segundo y \cod{MERGE} encuentra el existente.
+
+\textbf{Transacciones en Neo4j.} Calificar un paseo (calificación, incidente y nuevo promedio)
+se ejecuta en una sola transacción administrada (\cod{session.execute_write}): o se guarda todo
+o nada, y el driver la reintenta si la conexión se corta.
+
+% =====================================================================
+\section{Diccionario de datos}
+% =====================================================================
+\subsection{PostgreSQL}
+\small
+\begin{longtable}{>{\ttfamily}p{3.0cm}>{\ttfamily}p{2.6cm}p{9.6cm}}
+\toprule
+\normalfont\textbf{Columna} & \normalfont\textbf{Tipo} & \textbf{Restricción y descripción} \\
+\midrule
+\endhead
+\multicolumn{3}{l}{\textbf{dueno} — quien reserva desde la app} \\
+id & bigint & PK, identity \\
+nombre & varchar(80) & No vacío \\
+token\_hash & char(64) & Único. SHA-256 del token de la app; el token en claro nunca se guarda \\
+creado\_en & timestamptz & Por omisión \texttt{now()} \\
+\midrule
+\multicolumn{3}{l}{\textbf{paseador} — lo administra DogTrips} \\
+id & bigint & PK, identity \\
+nombre, zona & varchar & Nombre y colonia de Mérida \\
+latitud, longitud & numeric(9,6) & Rango válido de coordenadas \\
+calificacion & numeric(2,1) & 0 a 5; promedio que viene de las calificaciones del grafo \\
+paseos\_hechos & integer & $\geq 0$ \\
+tarifa\_hora & numeric(8,2) & $> 0$, en pesos \\
+experiencia\_meses & integer & $\geq 0$ \\
+verificado, activo & boolean & Identidad revisada; si aparece en el mapa \\
+habilidades & jsonb & Debe ser un arreglo \\
+\midrule
+\multicolumn{3}{l}{\textbf{mascota} — perro de un dueño} \\
+id & bigint & PK, identity \\
+dueno\_id & bigint & FK a \texttt{dueno}, \texttt{ON DELETE CASCADE}; con índice \\
+nombre & varchar(40) & No vacío \\
+raza & varchar(60) & \\
+tamano & varchar(10) & \texttt{pequeno}, \texttt{mediano} o \texttt{grande} (cambia la tarifa) \\
+edad\_meses & integer & 0 a 360 \\
+notas & text & Para el paseador \\
+\midrule
+\multicolumn{3}{l}{\textbf{reserva} — un paseo} \\
+id & bigint & PK, identity \\
+dueno\_id & bigint & FK a \texttt{dueno}; índice (\texttt{dueno\_id}, \texttt{inicio DESC}) \\
+paseador\_id & bigint & FK a \texttt{paseador}, \texttt{ON DELETE RESTRICT} \\
+inicio, fin & timestamptz & \texttt{fin > inicio}; \texttt{fin} se guarda porque lo usa la restricción EXCLUDE \\
+duracion\_min & smallint & 30, 60 o 90 \\
+estado & varchar(12) & \texttt{pendiente}, \texttt{confirmada}, \texttt{completada}, \texttt{cancelada} \\
+costo & numeric(10,2) & $\geq 0$; calculado por el servidor \\
+version & integer & Se incrementa en cada cambio de estado \\
+\midrule
+\multicolumn{3}{l}{\textbf{reserva\_mascota} — perros de cada reserva} \\
+reserva\_id & bigint & PK compuesta; FK a \texttt{reserva}, \texttt{ON DELETE CASCADE} \\
+mascota\_id & bigint & PK compuesta; FK a \texttt{mascota}, \texttt{ON DELETE RESTRICT}; con índice \\
+costo\_perro & numeric(10,2) & Lo que pagó ese perro, con su descuento \\
+\bottomrule
+\end{longtable}
+\normalsize
+
+\subsection{Neo4j}
+\small
+\begin{longtable}{>{\bfseries}p{2.1cm}p{6.4cm}p{6.6cm}}
+\toprule
+\textbf{Etiqueta} & \textbf{Propiedades} & \textbf{Origen} \\
+\midrule
+\endhead
+Owner & \texttt{id} (único), name, phone, pgId & \texttt{dueno} de PostgreSQL + teléfono \\
+Dog & \texttt{id} (único), name, breed, sizeCategory, ageMonths, weightKg, energyLevel & \texttt{mascota} + peso y energía (solo grafo) \\
+Walker & \texttt{id} (único), name, experienceMonths, verified, rateMxn, active, ratingAvg, strengthLevel & \texttt{paseador} + promedio y fuerza \\
+Walk & \texttt{id} (único), date, start, durationMin, status, costMxn, type, rating, distanceKm & \texttt{reserva} + calificación y distancia \\
+Zone & \texttt{name} (único) & Colonias de Mérida \\
+Trait & \texttt{name} (único), category & Rasgos de carácter (social, temperamento, manejo) \\
+Skill & \texttt{name} (único) & Habilidades acreditadas del paseador \\
+\bottomrule
+\end{longtable}
+
+\begin{longtable}{>{\ttfamily}p{3.6cm}>{\raggedright}p{3.6cm}p{7.9cm}}
+\toprule
+\normalfont\textbf{Relación} & \textbf{De → a} & \textbf{Significado} \\
+\midrule
+\endhead
+OWNS & Owner → Dog & Dueño del perro (\texttt{mascota.dueno\_id}) \\
+JOINED & Dog → Walk & El perro fue en ese paseo (\texttt{reserva\_mascota}) \\
+PERFORMED & Walker → Walk & Paseador del paseo (\texttt{reserva.paseador\_id}) \\
+LIVES\_IN / SERVES & Owner / Walker → Zone & Colonia donde vive / que cubre \\
+REFERRED & Owner → Owner & Quién recomendó DogTrips a quién \\
+RATED \{score, date\} & Owner → Walker & Calificación del dueño al paseador \\
+HAS\_TRAIT & Dog → Trait & Carácter declarado por el dueño \\
+CONFLICTED\_WITH \{reason, date\} & Dog → Dog & Incidente observado por el paseador \\
+HAS\_SKILL & Walker → Skill & Habilidad acreditada \\
+QUALIFIES\_FOR & Skill → Trait & Qué habilidad permite manejar qué rasgo \\
+MENTORED\_BY & Walker → Walker & Paseador novato y su mentor \\
+\bottomrule
+\end{longtable}
+\normalsize
+
+Restricciones e índices (\cod{bd/neo4j/01_esquema.cypher}): unicidad de \cod{id} en Owner,
+Dog, Walker y Walk, y de \cod{name} en Zone, Trait y Skill; índices sobre \cod{Walk.rating},
+\cod{Walk.status}, \cod{Dog.name} y \cod{Walker.name}.
+
+% =====================================================================
+\section{Seguridad}
+% =====================================================================
+\textbf{PostgreSQL: usuarios, roles y privilegios} (\cod{bd/postgres/02_roles_privilegios.sql}).
+Los privilegios se dan a tres roles sin acceso (\cod{NOLOGIN}); los usuarios que sí se
+conectan heredan uno. Se parte de \cod{REVOKE ALL} y solo se otorga lo necesario.
+
+\begin{tabularx}{\linewidth}{>{\ttfamily}p{3.1cm}>{\ttfamily}p{2.3cm}X}
+\toprule
+\normalfont\textbf{Usuario} & \normalfont\textbf{Rol} & \textbf{Puede} \\
+\midrule
+dogtrips\_api & rol\_api & El API. Dueños: leer, crear y editar. Mascotas: todo. Reservas: leer, crear y cambiar estado, \textbf{nunca borrar}. Paseadores: solo leer (más \texttt{UPDATE} de una sola columna, que exige \texttt{FOR UPDATE}). 20 conexiones, consultas de máximo 10~s. \\
+dogtrips\_admin & rol\_admin & Streamlit. Leer y modificar datos de todas las tablas; no puede crear ni borrar tablas. 5 conexiones. \\
+dogtrips\_lector & rol\_lector & Solo consultar. 5 conexiones, consultas de máximo 30~s. \\
+\bottomrule
+\end{tabularx}
+
+Otras medidas:
+\begin{itemize}
+  \item Las contraseñas de los usuarios las genera \cod{aplicar.py} al azar (\cod{secrets}) y
+        se guardan solo en \cod{.env}, que está excluido de Git.
+  \item El token de la app se guarda como hash SHA-256; si alguien copiara la base, no tendría
+        tokens que funcionen.
+  \item Las dos conexiones son cifradas: Neon exige \cod{sslmode=require} y AuraDB se usa con
+        \cod{neo4j+s://}, que además verifica el certificado del servidor.
+  \item El login de Streamlit lo valida PostgreSQL. Lo que cada usuario puede hacer lo deciden
+        los \cod{GRANT}, no la interfaz: si el lector intenta cambiar una tarifa, la base
+        responde \cod{permission denied}.
+  \item Las herramientas de respaldo reciben la conexión en variables de entorno (\cod{PG*}),
+        no en la línea de comandos, para que la contraseña no aparezca en la lista de procesos.
+  \item Neo4j: por indicación del profesor, la base no relacional no lleva usuarios ni roles
+        propios. Se protege con TLS y con credenciales que solo viven en \cod{.env}.
+\end{itemize}
+
+% =====================================================================
+\section{Consultas eficientes}
+% =====================================================================
+\textbf{PostgreSQL} (\cod{bd/postgres/04_consultas.sql}) ejecuta las consultas reales del
+sistema con \cod{EXPLAIN (ANALYZE, BUFFERS)}:
+
+\begin{tabularx}{\linewidth}{Xlr}
+\toprule
+\textbf{Consulta} & \textbf{Índice usado} & \textbf{Tiempo} \\
+\midrule
+Mis reservas (por dueño, más nuevas primero) & \cod{reserva_dueno_inicio_idx} & 0.12 ms \\
+¿Hay choque de horario? & \cod{reserva_sin_traslape} (GiST) & 0.44 ms \\
+¿La mascota tiene paseos? & \cod{reserva_mascota_mascota_idx} & 1.1 ms \\
+Paseadores activos (mapa) & \cod{paseador_activos_idx} (parcial) & 0.06 ms \\
+Ingresos por paseador & lectura completa (correcto: casi todas califican) & 0.23 ms \\
+\bottomrule
+\end{tabularx}
+
+\textbf{Neo4j} (\cod{bd/neo4j/02_consultas.cypher}) ejecuta las cinco consultas con
+\cod{PROFILE}. Las cuatro que parten de un perro o de un dueño empiezan con
+\cod{NodeUniqueIndexSeek}, gracias a las restricciones de unicidad, en lugar de recorrer todos
+los nodos. Además, las consultas usan \cod{UNWIND} para escribir listas en un solo viaje a la
+nube y \cod{apoc.path.subgraphAll} para traer cada nodo una sola vez al dibujar.
+
+% =====================================================================
+\section{Respaldo remoto: diseño y justificación}
+% =====================================================================
+\textbf{Qué se respalda.} Las dos bases, en la misma carpeta y con la misma hora, para que
+se puedan restaurar juntas y queden coherentes entre sí:
+\begin{lstlisting}
+respaldos/2026-12-01_093000/
+    postgres.dump     pg_dump en formato custom (comprimido)
+    grafo.json        todos los nodos y relaciones del grafo
+    manifiesto.json   fecha, tamanos y conteos
+\end{lstlisting}
+
+\textbf{Cómo.}
+\begin{itemize}
+  \item \textbf{PostgreSQL:} \cod{pg_dump} 18 se conecta remotamente a Neon por TLS. Corre dentro
+        de una transacción de solo lectura, así que el respaldo es una foto consistente aunque la
+        app esté reservando en ese momento. Se usa la versión 18 del cliente porque un
+        \cod{pg_dump} más viejo que el servidor se niega a respaldar.
+  \item \textbf{Neo4j:} AuraDB Free no permite descargar respaldos desde su consola, por eso el
+        programa (\cod{api/grafo/respaldo.py}) lee por el driver todos los nodos con sus
+        etiquetas y propiedades, y todas las relaciones, y los guarda en JSON. Las fechas se
+        marcan para volver a ser fechas al restaurar.
+\end{itemize}
+
+\textbf{Restauración probada.} \cod{restaurar.py} restaura PostgreSQL por omisión en una base
+aparte (\cod{dogtrips_restaurada}) y compara los conteos de cada tabla contra la base real:
+así se prueba que el respaldo sirve sin tocar la base que usa la app. El grafo se restaura
+borrando el actual y volviendo a crear nodos y relaciones. En las pruebas, las cinco tablas
+coincidieron fila por fila y el grafo volvió con sus 334 nodos, 955 relaciones y sus fechas.
+
+\textbf{Justificación.}
+\begin{itemize}
+  \item \textbf{Fuera del proveedor.} Neon y AuraDB tienen sus propias copias, pero si se pierde
+        el acceso a la cuenta o se borra una tabla por error, esas copias no ayudan. El respaldo
+        queda en otra máquina y en un formato estándar.
+  \item \textbf{Las dos bases juntas.} Como comparten ids, restaurar solo una dejaría
+        referencias rotas.
+  \item \textbf{Frecuencia.} El script se programa con el Programador de tareas de Windows una
+        vez al día (por ejemplo, a las 3:00, cuando no hay paseos) y antes de cada cambio de
+        esquema. Para conservar espacio se guardan los últimos 7 respaldos diarios.
+  \item \textbf{Formato custom de pg\_dump:} está comprimido y permite restaurar tablas sueltas
+        con \cod{pg_restore}.
+\end{itemize}
+
+% =====================================================================
+\section{Manual de usuario}
+% =====================================================================
+\subsection{Instalación}
+Requisitos: Python 3.13 con \cod{uv}, el cliente de PostgreSQL 18 y una cuenta en Neon y en
+AuraDB.
+\begin{lstlisting}
+uv sync
+copy .env.example .env                    # llenar las conexiones de Neon y AuraDB
+uv run python bd/postgres/aplicar.py      # tablas, usuarios, roles y paseadores
+uv run python bd/neo4j/aplicar.py         # restricciones e indices del grafo
+uv run python bd/semilla_compartida.py    # mismos datos en las dos bases
+uv run python api/manage.py runserver 0.0.0.0:8000     # API para la app
+uv run streamlit run admin_ui/app.py      # administracion
+\end{lstlisting}
+
+\subsection{La interfaz de administración}
+\begin{enumerate}
+  \item \textbf{Entrar.} Elige el usuario (\cod{dogtrips_admin} o \cod{dogtrips_lector}) y
+        escribe su contraseña. Si PostgreSQL la rechaza, no entras. La barra lateral muestra con
+        qué usuario y rol estás conectado.
+  \item \textbf{Las dos bases.} Tabla que compara cuántos dueños, perros, paseadores y paseos hay
+        en cada base; si coinciden, están sincronizadas. \emph{Reconciliar ahora} copia al grafo
+        lo que falte. Abajo, un mismo dueño visto en las dos: sus reservas en PostgreSQL y su red
+        dibujada desde Neo4j.
+  \item \textbf{PostgreSQL.}
+        \emph{Reservas}: lista, \emph{Cancelar reserva} y \emph{Completar paseo} (con
+        calificación y, si hubo, un incidente; se guarda en las dos bases).
+        \emph{Paseadores}: lista y cambio de tarifa.
+        \emph{Dueños y perros}: lista y registro de un perro, que aparece también en el grafo.
+        Con el lector, cualquier cambio muestra el rechazo de PostgreSQL.
+  \item \textbf{Neo4j.} Elige un perro y recorre las cinco consultas: recomendar paseador, armar
+        grupo, cadena de confianza, paseadores acreditados y combinaciones que salen mal. Cada
+        una dibuja el grafo que la explica y muestra su Cypher.
+  \item \textbf{Concurrencia.} \emph{Lanzar las dos reservas}: dos conexiones reservan el mismo
+        horario al mismo tiempo; una se acepta y la otra se rechaza con \cod{23P01}.
+        \emph{Lanzar las calificaciones}: compara la forma ingenua contra la transacción.
+  \item \textbf{Respaldo} (solo \cod{rol_admin}). \emph{Respaldar ahora}, lista de respaldos,
+        \emph{Restaurar en base de prueba} (compara conteos) y \emph{Restaurar grafo} (pide
+        confirmación porque reemplaza el grafo).
+  \item \textbf{Conexiones.} Versión, host, usuario, cifrado TLS (protocolo y algoritmo) y
+        tiempo de respuesta de cada base remota.
+\end{enumerate}
+
+\subsection{Scripts de línea de comandos}
+\begin{tabularx}{\linewidth}{>{\ttfamily}p{6.3cm}X}
+\toprule
+\normalfont\textbf{Comando (con \texttt{uv run python})} & \textbf{Qué hace} \\
+\midrule
+bd/pruebas/doble\_reserva.py & Dos dueños reservan por el API el mismo horario a la vez: un 201 y un 409 \\
+bd/respaldo/respaldar.py & Respalda las dos bases en \texttt{respaldos/<fecha>/} \\
+bd/respaldo/restaurar.py [--grafo] & Restaura PostgreSQL en una base aparte y compara; con \texttt{--grafo} también el grafo \\
+bd/semilla\_compartida.py & Vuelve a sembrar las dos bases con los mismos datos \\
+\bottomrule
+\end{tabularx}
+
+\end{document}
