@@ -10,7 +10,7 @@ from datetime import timedelta
 from django.db import IntegrityError, transaction
 from django.utils import timezone
 
-from . import tarifa
+from . import al_grafo, tarifa
 from .autenticacion import nuevo_token
 from .errores import Conflicto, ErrorDeNegocio, NoEncontrado
 from .models import ESTADOS_ACTIVOS, Dueno, Mascota, Paseador, Reserva, ReservaMascota
@@ -30,6 +30,7 @@ def registrar_dueno(nombre):
         raise ErrorDeNegocio("El nombre es obligatorio.")
     token, token_hash = nuevo_token()
     dueno = Dueno.objects.create(nombre=nombre[:80], token_hash=token_hash)
+    al_grafo.dueno(dueno)
     return dueno, token
 
 
@@ -44,7 +45,9 @@ def borrar_mascota(dueno, mascota_id):
         # La llave foranea (ON DELETE RESTRICT) tambien lo impediria; se revisa
         # antes para dar un mensaje entendible en vez de un error de la base.
         raise Conflicto(f"{mascota.nombre} tiene paseos registrados y no se puede borrar.")
+    pk = mascota.pk
     mascota.delete()
+    al_grafo.perro_borrado(pk)
 
 
 # ---------------------------------------------------------------------------
@@ -112,6 +115,8 @@ def crear_reserva(dueno, paseador_id, inicio, duracion_min, mascota_ids, instruc
                 ReservaMascota(reserva=reserva, mascota=m, costo_perro=c)
                 for m, c in zip(ordenadas, costos)
             )
+            # Se programa la copia al grafo; solo corre si este bloque hace commit.
+            al_grafo.paseo(reserva, [m.pk for m in ordenadas])
     except IntegrityError as e:
         # Capa 2: la base detecto el traslape (por ejemplo, otra reserva que
         # entro por fuera del API en ese mismo instante).
@@ -135,4 +140,5 @@ def cancelar_reserva(dueno, reserva_id):
         reserva.estado = "cancelada"
         reserva.version += 1
         reserva.save(update_fields=["estado", "version"])
+        al_grafo.paseo(reserva, reserva.detalles.values_list("mascota_id", flat=True))
     return reserva

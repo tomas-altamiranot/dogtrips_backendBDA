@@ -9,7 +9,7 @@ from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 
-from . import services
+from . import al_grafo, services
 from .errores import NoEncontrado
 from .models import Mascota, Paseador, Reserva, ReservaMascota
 from .serializers import (
@@ -47,7 +47,7 @@ def yo(request):
     if request.method == "PATCH":
         s = DuenoSerializer(dueno, data=request.data, partial=True)
         s.is_valid(raise_exception=True)
-        s.save()
+        al_grafo.dueno(s.save())
     return Response(DuenoSerializer(dueno).data)
 
 
@@ -65,7 +65,7 @@ def mascotas(request):
     if request.method == "POST":
         s = MascotaSerializer(data=request.data)
         s.is_valid(raise_exception=True)
-        s.save(dueno=request.user)
+        al_grafo.perro(s.save(dueno=request.user))
         return Response(s.data, status=status.HTTP_201_CREATED)
     qs = Mascota.objects.filter(dueno=request.user).order_by("nombre")
     return Response(MascotaSerializer(qs, many=True).data)
@@ -81,7 +81,7 @@ def mascota(request, pk):
         raise NoEncontrado("Esa mascota no existe.")
     s = MascotaSerializer(m, data=request.data)
     s.is_valid(raise_exception=True)
-    s.save()
+    al_grafo.perro(s.save())
     return Response(s.data)
 
 
